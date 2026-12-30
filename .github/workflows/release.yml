@@ -1,0 +1,103 @@
+# A version tag (vX.Y.Z) runs every CI check, then publishes a release with its build log.
+# A manual run, or a pull request that changes this file, is a demo: it makes the same build
+# record but publishes nothing.
+name: Release
+run-name: ${{ github.ref_type == 'tag' && format('Release {0}', github.ref_name) || 'Demo release run (nothing published)' }}
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+  pull_request:
+    paths: [".github/workflows/release.yml"]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Tag, version and release notes agree
+        run: |
+          version=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' app/__init__.py)
+          notes="docs/releases/v$version.md"
+          echo "Version in app/__init__.py: $version"
+          test -s "$notes" || { echo "::error::$notes is missing"; exit 1; }
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            [ "$GITHUB_REF_NAME" = "v$version" ] ||
+              { echo "::error::Tag $GITHUB_REF_NAME does not match version $version"; exit 1; }
+            git merge-base --is-ancestor "$GITHUB_SHA" origin/main ||
+              { echo "::error::The tagged commit is not on main"; exit 1; }
+          fi
+
+  checks:
+    needs: validate
+    uses: ./.github/workflows/ci.yml
+
+  record:
+    needs: checks
+    if: ${{ !cancelled() && needs.checks.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RESULT: ${{ needs.checks.result }}
+      COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: test-results
+          path: record/test-results
+      - name: Collect the build log
+        run: |
+          mkdir -p record
+          run="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          job=$(gh api "$run/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+            --jq '[.jobs[] | select(.name | startswith("checks"))][0]')
+          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$(jq -r .id <<<"$job")/logs" > record/build-log.txt
+          test -s record/build-log.txt
+          if [ "$GITHUB_REF_TYPE" = tag ]; then title="Release $GITHUB_REF_NAME"
+          else title="DEMO RUN - not a release"; fi
+          {
+            echo "$title"
+            echo
+            echo "Result of checks: $RESULT"
+            echo "Commit:           $COMMIT"
+            echo "Started by:       $GITHUB_ACTOR"
+            echo "Checks started:   $(jq -r .started_at <<<"$job") (UTC)"
+            echo "Checks finished:  $(jq -r .completed_at <<<"$job") (UTC)"
+            echo "GitHub run:       $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo
+            echo "Steps:"
+            jq -r '.steps[] | "  \(.conclusion)\t\(.name)"' <<<"$job"
+          } | tee record/build-record.txt
+          cat record/build-record.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ github.ref_type == 'tag' && 'build-record' || 'demo-build-record' }}
+          path: record/
+
+  publish:
+    needs: [checks, record]
+    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: build-record
+          path: record
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd record && zip -qr ../test-results.zip test-results)
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" \
+            --notes-file "docs/releases/$GITHUB_REF_NAME.md" \
+            record/build-record.txt record/build-log.txt test-results.zip
