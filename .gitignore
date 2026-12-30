@@ -11,3 +11,4 @@ htmlcov/
 /reports/
 /*.xlsx
 *.db
+test-results/
