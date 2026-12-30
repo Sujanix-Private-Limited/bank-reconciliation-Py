@@ -63,6 +63,11 @@ black --check . ; ruff check . ; mypy app migration
 
 CI runs all of these except the performance check, and repeats the tests on MySQL 8.
 
+## Release
+
+Pushing a version tag such as `v1.0.1` runs the checks and publishes a GitHub release with the
+build log and test results attached. Follow `docs/RELEASE_CHECKLIST.md`.
+
 ## Deploy
 
 Copy `.env.example` to `.env` on the server and fill it in. **Keep a copy of `ENCRYPTION_KEY`
