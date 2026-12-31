@@ -98,6 +98,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           (cd record && zip -qr ../test-results.zip test-results)
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" \
-            --notes-file "docs/releases/$GITHUB_REF_NAME.md" \
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" \
+              --notes-file "docs/releases/$GITHUB_REF_NAME.md"
+          gh release upload "$GITHUB_REF_NAME" --clobber \
             record/build-record.txt record/build-log.txt test-results.zip
